@@ -1,0 +1,194 @@
+# Record a new stable Rust release and open a pull request bumping the crate.
+#
+# Daily, and by hand with a release. Nothing happens while the current stable
+# release is already under data/. Otherwise the release is recorded on Linux,
+# macOS and Windows, the three recordings must be identical, the tables are
+# rebuilt, the crate's minor version is bumped and a pull request is opened
+# from `release/<release>`. Merging it publishes through publish.yml when
+# every change since the last release is the bot's; otherwise the pull
+# request says a maintainer has to publish by hand.
+#
+# Pull requests opened with GITHUB_TOKEN get no CI, so the bot identity is a
+# GitHub App (SYNC_APP_ID + SYNC_APP_PRIVATE_KEY) or a fine-grained PAT
+# (SYNC_TOKEN), the same names cargo-extracted uses so one set of org
+# secrets serves both. The pull request merges itself when SYNC_AUTO_MERGE
+# is `true`, the bot has a real identity and main requires status checks.
+name: Release
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Record this release instead of the current stable (major.minor.patch)
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      needed: ${{ steps.plan.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is the stable release recorded?
+        id: plan
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          release="${RELEASE:-$(python3 -I tools/rustc_cfgs.py latest-stable)}"
+          version="$(python3 -I tools/rustc_cfgs.py next-version)"
+          if [ -f "data/$release.json" ]; then
+            echo "::notice::Rust $release is already recorded"
+            needed=false
+          else
+            needed=true
+          fi
+          {
+            echo "release=$release"
+            echo "version=$version"
+            echo "needed=$needed"
+          } >> "$GITHUB_OUTPUT"
+
+  record:
+    name: record ${{ needs.plan.outputs.release }} (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - shell: bash
+        run: python3 -I tools/rustc_cfgs.py record "${{ needs.plan.outputs.release }}" --out "$RUNNER_TEMP/${{ needs.plan.outputs.release }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorded-${{ matrix.os }}
+          path: ${{ runner.temp }}/${{ needs.plan.outputs.release }}.json
+
+  pull-request:
+    name: pull request for ${{ needs.plan.outputs.release }}
+    needs: [plan, record]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE: ${{ needs.plan.outputs.release }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Mint GitHub App token
+        id: app
+        if: vars.SYNC_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+      - name: Pick token
+        id: token
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PAT: ${{ secrets.SYNC_TOKEN }}
+          DEFAULT: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_TOKEN:-}" ]; then kind=app; token=$APP_TOKEN
+          elif [ -n "${PAT:-}" ]; then kind=pat; token=$PAT
+          else
+            kind=default; token=$DEFAULT
+            echo "::warning::no SYNC_APP_ID/SYNC_APP_PRIVATE_KEY or SYNC_TOKEN configured; the pull request will not get CI and will not auto-merge"
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "using the $kind token"
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.token.outputs.token }}
+          fetch-depth: 0
+      - name: Who changed main since the last release?
+        id: since
+        run: tools/since-release.sh | tee -a "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/recorded
+      - name: The three hosts agree
+        run: |
+          set -euo pipefail
+          sha256sum "$RUNNER_TEMP"/recorded/*/"$RELEASE.json"
+          if [ "$(sha256sum "$RUNNER_TEMP"/recorded/*/"$RELEASE.json" | awk '{print $1}' | sort -u | wc -l)" != 1 ]; then
+            echo "::error::rustc $RELEASE prints different cfgs on different hosts"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/recorded/recorded-ubuntu-latest/$RELEASE.json" "data/$RELEASE.json"
+      - name: Rebuild the tables and bump the crate
+        run: |
+          set -euo pipefail
+          python3 -I tools/rustc_cfgs.py table
+          sed -i "s/^version = \".*\"$/version = \"$VERSION\"/" Cargo.toml
+          grep -q "^version = \"$VERSION\"$" Cargo.toml
+          cargo update --workspace --offline
+          cargo test --locked
+      - name: Commit, push and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TOKEN_KIND: ${{ steps.token.outputs.kind }}
+          AUTO_MERGE: ${{ vars.SYNC_AUTO_MERGE }}
+        run: |
+          set -euo pipefail
+          git config user.name "cargo-extracted-bot"
+          git config user.email "cargo-extracted-bot@protonmail.com"
+          branch="release/$RELEASE"
+          git checkout -q -B "$branch"
+          git add -A
+          git commit -q -m "Record Rust $RELEASE, release $VERSION" \
+            -m "Recorded by tools/rustc_cfgs.py on Linux, macOS and Windows, which agreed byte for byte."
+          git push --force origin "HEAD:refs/heads/$branch"
+          body="This change records \`rustc --print=cfg\` of Rust $RELEASE for every target of its \`--print=target-list\`, recorded on three hosts which agreed byte for byte, and bumps the crate to $VERSION."
+          if [ "${{ steps.since.outputs.automatic }}" = true ]; then
+            body="$body Everything since ${{ steps.since.outputs.last }} is automatic, so merging publishes it."
+          else
+            body="$body Since ${{ steps.since.outputs.last }} main has changes by ${{ steps.since.outputs.others }}, so merging does not publish: a maintainer checks that $VERSION is the right version for those changes and runs the Publish workflow by hand."
+          fi
+          existing=$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "Record Rust $RELEASE, release $VERSION" --body "$body"
+            number=$existing
+          else
+            gh pr create --head "$branch" --base main --title "Record Rust $RELEASE, release $VERSION" --body "$body"
+            number=$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number')
+          fi
+          echo "pull request #$number: Record Rust $RELEASE, release $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+          # Auto-merge only when the pull request gets CI and main requires
+          # checks; otherwise `--auto` would merge at once, unverified.
+          [ "$AUTO_MERGE" = true ] || { echo "SYNC_AUTO_MERGE is not true; leaving the pull request for a human"; exit 0; }
+          if [ "$TOKEN_KIND" = default ]; then
+            echo "::warning::auto-merge skipped: pull requests opened with GITHUB_TOKEN never get CI"
+            exit 0
+          fi
+          required=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '[.[] | select(.type == "required_status_checks")] | length' 2>/dev/null || echo 0)
+          if [ "$required" = 0 ] && gh api "repos/$GITHUB_REPOSITORY/branches/main/protection/required_status_checks" >/dev/null 2>&1; then
+            required=1
+          fi
+          if [ "$required" = 0 ]; then
+            echo "::warning::auto-merge skipped: main has no required status checks, so it would merge unverified"
+            exit 0
+          fi
+          gh pr merge "$number" --auto --squash || echo "::warning::auto-merge not available; enable 'Allow auto-merge' in repository settings"

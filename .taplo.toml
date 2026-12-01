@@ -1,0 +1,3 @@
+# TOML formatting for the files written by hand here. Cargo.toml keeps
+# Cargo's layout.
+exclude = ["Cargo.toml", "target/**", ".cache/**"]

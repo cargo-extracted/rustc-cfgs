@@ -1,0 +1,125 @@
+# Publish to crates.io when main carries a version crates.io does not have,
+# and tag it `v<version>`. Dormant until the repository variable
+# PUBLISH_ENABLED is `true`; every run waits for approval in the `crates-io`
+# environment. Authentication is CARGO_REGISTRY_TOKEN as an environment
+# secret, or crates.io trusted publishing with the secret unset.
+#
+# A push publishes on its own only when every commit since the last release
+# is the bot's (tools/since-release.sh): recording a release on top of a
+# release, or of earlier recordings, is routine. Once a person has changed
+# main the version may need more than the bot's minor bump, so publishing
+# waits for a maintainer to run this workflow by hand, which publishes what
+# main carries regardless.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      automatic: ${{ steps.since.outputs.automatic }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Who changed main since the last release?
+        id: since
+        run: tools/since-release.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Is this version on crates.io?
+        id: plan
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import tomllib, urllib.request
+          version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          url = f"https://crates.io/api/v1/crates/rustc-cfgs/{version}"
+          req = urllib.request.Request(url, headers={"User-Agent": "rustc-cfgs-publish"})
+          try:
+              urllib.request.urlopen(req, timeout=60)
+              print(f"::notice::rustc-cfgs {version} is already on crates.io")
+              publish = False
+          except urllib.error.HTTPError as err:
+              if err.code != 404:
+                  raise
+              publish = True
+          print(f"version={version}")
+          print(f"publish={'true' if publish else 'false'}")
+          PY
+      - name: Held for a maintainer?
+        if: steps.plan.outputs.publish == 'true' && steps.since.outputs.automatic != 'true' && github.event_name != 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          LAST: ${{ steps.since.outputs.last }}
+          OTHERS: ${{ steps.since.outputs.others }}
+        run: |
+          message="not publishing $VERSION on its own: main has changes by $OTHERS since $LAST. A maintainer publishes by checking the version and running this workflow by hand."
+          echo "::notice::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: publish ${{ needs.check.outputs.version }}
+    needs: check
+    if: needs.check.outputs.publish == 'true' && vars.PUBLISH_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || needs.check.outputs.automatic == 'true')
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/rustc-cfgs/${{ needs.check.outputs.version }}
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # The tag is pushed with the bot identity when there is one.
+      - name: Mint GitHub App token
+        id: app
+        if: vars.SYNC_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+      - name: Pick token
+        id: token
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PAT: ${{ secrets.SYNC_TOKEN }}
+          DEFAULT: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          token="${APP_TOKEN:-${PAT:-$DEFAULT}}"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.token.outputs.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish --locked --dry-run
+      - name: Authenticate with crates.io (trusted publishing)
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ env.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+        run: cargo publish --locked
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "cargo-extracted-bot"
+          git config user.email "cargo-extracted-bot@protonmail.com"
+          newest=$(ls data | sed 's/\.json$//' | sort -V | tail -1)
+          git tag -a "v$VERSION" -m "rustc-cfgs $VERSION"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --title "rustc-cfgs $VERSION" \
+            --notes "\`rustc --print=cfg\` of every target of every stable Rust release from 1.85.0 to $newest, recorded from the releases themselves."

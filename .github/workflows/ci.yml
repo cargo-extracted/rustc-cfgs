@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Every hook in .pre-commit-config.yaml: ruff, mypy, taplo, shellcheck,
+  # rustfmt and clippy, the same as `pre-commit run --all-files` locally.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: pip install pre-commit==4.7.0
+      - run: pre-commit run --all-files --show-diff-on-failure
+
+  crate:
+    name: crate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The tables match data/
+        run: python3 -I tools/rustc_cfgs.py table --check
+      - run: cargo test --locked
+      - run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo package --locked
+
+  # The crate against the real compiler: the oldest release, two in between
+  # and the newest, each run through tests/parity.rs, which compares every
+  # target and every cfg of `rustc --print=cfg` with what the crate returns.
+  # parity.yml does the same for every covered release, weekly.
+  parity:
+    name: parity (${{ matrix.release }})
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["1.30.0", "1.50.0", "1.70.0", newest]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Which release
+        id: release
+        run: |
+          release="${{ matrix.release }}"
+          [ "$release" != newest ] || release=$(ls data | sed 's/\.json$//' | sort -V | tail -1)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - name: Fetch its rustc
+        id: rustc
+        run: echo "path=$(python3 -I tools/rustc_cfgs.py fetch "${{ steps.release.outputs.release }}")" >> "$GITHUB_OUTPUT"
+      - name: Compare
+        run: cargo test --locked --test parity -- --nocapture
+        env:
+          RUSTC_CFGS_PARITY_RUSTC: ${{ steps.rustc.outputs.path }}
+
+  # The newest recorded release is recorded again on every host and must come
+  # out byte for byte the same: the tables are a function of the release alone.
+  reproduce:
+    name: reproduce (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Newest recorded release
+        id: newest
+        shell: bash
+        run: echo "release=$(ls data | sed 's/\.json$//' | sort -V | tail -1)" >> "$GITHUB_OUTPUT"
+      - name: Record it on this host
+        shell: bash
+        run: python3 -I tools/rustc_cfgs.py record "${{ steps.newest.outputs.release }}" --out "$RUNNER_TEMP/recorded.json"
+      - name: Compare
+        shell: bash
+        run: |
+          if ! cmp "data/${{ steps.newest.outputs.release }}.json" "$RUNNER_TEMP/recorded.json"; then
+            diff "data/${{ steps.newest.outputs.release }}.json" "$RUNNER_TEMP/recorded.json" | head -50
+            echo "::error::rustc ${{ steps.newest.outputs.release }} on ${{ matrix.os }} prints different cfgs than data/ records"
+            exit 1
+          fi

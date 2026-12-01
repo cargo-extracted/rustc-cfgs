@@ -1,0 +1,73 @@
+# Parity of the crate with every covered release's own rustc, through
+# tests/parity.rs: the targets it lists and the cfgs it prints for each must
+# be exactly what the crate returns. ci.yml runs a sample of four releases on
+# every change; this runs all of them, weekly and by hand, and when a release
+# is named, only that one.
+name: Parity
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+    inputs:
+      releases:
+        description: Releases to check, comma-separated (empty = every release under data/)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.plan.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          RELEASES: ${{ inputs.releases }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASES" ]; then
+            list=$(echo "$RELEASES" | tr ',' '\n' | sed 's/ //g')
+          else
+            list=$(ls data | sed 's/\.json$//' | sort -V)
+          fi
+          for release in $list; do
+            [ -f "data/$release.json" ] || { echo "::error::$release is not recorded under data/"; exit 1; }
+          done
+          echo "releases=$(echo "$list" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+          echo "$list" | tr '\n' ' '
+
+  parity:
+    name: ${{ matrix.release }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        release: ${{ fromJSON(needs.plan.outputs.releases) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: parity
+      - name: Fetch rustc ${{ matrix.release }}
+        id: rustc
+        run: echo "path=$(python3 -I tools/rustc_cfgs.py fetch "${{ matrix.release }}")" >> "$GITHUB_OUTPUT"
+      - name: Compare
+        run: cargo test --locked --test parity -- --nocapture
+        env:
+          RUSTC_CFGS_PARITY_RUSTC: ${{ steps.rustc.outputs.path }}

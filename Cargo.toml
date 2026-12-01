@@ -1,0 +1,23 @@
+[package]
+name = "rustc-cfgs"
+# Semver, independent of the Rust releases covered: a new release's tables
+# are a minor bump, a correction to covered tables a patch, an API change a
+# major. `releases()` says what a version covers.
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/cargo-extracted/rustc-cfgs"
+description = "`rustc --print=cfg` of every target of every stable Rust release, recorded from the releases themselves"
+keywords = ["rustc", "cfg", "target", "platform"]
+categories = ["development-tools"]
+readme = "README.md"
+include = ["/src/**", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+
+[dependencies]
+
+[dev-dependencies]
+cargo-platform = "0.3.3"
+
+[lints.rust]
+missing_docs = "warn"

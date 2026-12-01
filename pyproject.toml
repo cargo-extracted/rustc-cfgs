@@ -1,0 +1,33 @@
+# Tooling configuration for the Python in tools/. There is no Python package
+# here; this file only configures ruff and mypy, which pre-commit and CI run.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [".cache", "target"]
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "W",    # pycodestyle
+  "F",    # pyflakes
+  "I",    # isort
+  "UP",   # pyupgrade
+  "B",    # bugbear
+  "SIM",  # simplify
+  "ISC",  # implicit string concatenation
+  "PERF", # perflint
+  "FURB", # refurb
+  "RUF",  # ruff-specific
+  "D",    # pydocstyle: every module, class and public function is documented
+  "S",    # bandit: subprocess and archive handling are the point of this tool, so each is marked
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["tools"]
+exclude = ["^\\.cache/", "^target/"]
