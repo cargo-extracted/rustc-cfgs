@@ -3,7 +3,7 @@ name = "rustc-cfgs"
 # Semver, independent of the Rust releases covered: a new release's tables
 # are a minor bump, a correction to covered tables a patch, an API change a
 # major. `releases()` says what a version covers.
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"

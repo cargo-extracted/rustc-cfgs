@@ -48,7 +48,8 @@ which happens once, `aarch64-apple-watchos` in 1.76.0, is listed in the file
 as unavailable with the error and left out of the tables, as that release
 can neither print cfgs for it nor build for it. Nothing about the recording
 host is written. `src/data.rs` is generated from those files with every distinct
-output stored once; it is what the crate ships.
+output stored once; it is what the crate ships. Every release's own `rustc`
+is run against the crate in CI to confirm the two agree.
 
 The API is three functions: `releases()`, `targets(release)` and
 `cfgs(release, target)`, which returns the `Cfgs` of that target: named
@@ -70,77 +71,12 @@ is `0.x` each Rust release is a one-line dependency bump; from `1.0` on,
 `cargo update` brings it to anyone depending on `"1"`. `releases()` says what
 a given version covers; `0.1.0` covers 1.30.0 through 1.100.1.
 
-## Automation
+## Staying current
 
-Nothing here is recorded by hand.
-
-- `release.yml` runs daily. When the current stable release has no file
-  under `data/`, it records the release on Linux, macOS and Windows,
-  requires the three recordings to be byte-identical, rebuilds the tables,
-  bumps the minor version and opens a pull request from `release/<release>`. The
-  pull request merges itself once the required checks pass when the
-  repository variable `SYNC_AUTO_MERGE` is `true`.
-- `ci.yml` runs on every push and pull request: the hooks in
-  `.pre-commit-config.yaml` (ruff, mypy, taplo, shellcheck, rustfmt, clippy)
-  must pass, the tables must match `data/`, the crate must test and package,
-  the newest
-  recorded release is recorded again on each of the three hosts and
-  compared with the file in `data/`, and `tests/parity.rs` runs the real
-  `rustc` of 1.30.0, 1.50.0, 1.70.0 and the newest release and checks that
-  every target it lists and every cfg it prints is what the crate returns.
-- `parity.yml` runs that check for every covered release, weekly and on
-  demand.
-- `publish.yml` runs on pushes to `main`: when the version is not on
-  crates.io it publishes it and tags `v<version>`, after approval in the
-  `crates-io` environment and only while the repository variable
-  `PUBLISH_ENABLED` is `true`. A push publishes on its own only when every
-  commit since the last release is the bot's, so a recording lands on
-  crates.io by itself when it follows a release or other recordings. Once a
-  person has changed `main`, the bot's minor bump may not be the right
-  version for that change, so the release pull request says so and
-  publishing waits for a maintainer to check the version and run the
-  Publish workflow by hand, which publishes whatever `main` carries.
-
-Pull requests opened with `GITHUB_TOKEN` get no CI, so the bot needs a real
-identity. The names are the ones cargo-extracted uses, so the organization's
-secrets serve both repositories.
-
-| Variable | Effect |
-|---|---|
-| `SYNC_APP_ID` | the GitHub App's id |
-| `SYNC_AUTO_MERGE` | `true` lets release pull requests merge themselves once required checks pass |
-| `PUBLISH_ENABLED` | `true` allows the publish job to run |
-
-| Secret | Where | What |
-|---|---|---|
-| `SYNC_APP_PRIVATE_KEY` | repository or organization | the app's key; the app needs Contents and Pull requests read/write and is installed on the repository |
-| `SYNC_TOKEN` | repository or organization | alternative: a fine-grained PAT with the same permissions, used when `SYNC_APP_ID` is unset |
-| `CARGO_REGISTRY_TOKEN` | `crates-io` environment | a crates.io token; leave unset to use trusted publishing |
-
-Settings: allow squash merging and auto-merge; let Actions create pull
-requests; a ruleset on `main` requiring a pull request and the checks
-`lint`, `crate`, `reproduce (ubuntu-latest)`, `reproduce (macos-latest)`,
-`reproduce (windows-latest)`, `parity (1.30.0)`, `parity (1.50.0)`,
-`parity (1.70.0)` and `parity (newest)` (`release.yml` skips auto-merge on a branch
-without required checks); environment `crates-io`, with required reviewers
-if a person should approve each publish, without them for a release to
-reach crates.io with no one involved.
-
-## Recording by hand
-
-```sh
-python3 -I tools/rustc_cfgs.py record 1.100.1   # data/1.100.1.json, downloads ~85 MB
-python3 -I tools/rustc_cfgs.py table            # src/data.rs
-cargo test
-RUSTC_CFGS_PARITY_RUSTC=$(python3 -I tools/rustc_cfgs.py fetch 1.30.0) cargo test --test parity
-```
-
-`record` takes any stable release; the backfill was the same command over
-every release `stable-releases` prints, which is every one since 1.30.0.
-`fetch` downloads a release's `rustc` and prints its path, for the parity
-test. Standard library Python 3.11 or newer, no packages. `pip install
-pre-commit && pre-commit install` runs the same checks as CI before each
-commit.
+Nothing here is recorded by hand. A workflow records each new stable Rust
+release the day after it ships, on three hosts which must agree, and
+publishes a new minor version. How that works, and how to record or check a
+release yourself, is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
