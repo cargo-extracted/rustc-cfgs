@@ -180,7 +180,9 @@ jobs:
           python3 -I tools/rustc_cfgs.py table
           sed -i "s/^version = \".*\"$/version = \"$VERSION\"/" Cargo.toml
           grep -q "^version = \"$VERSION\"$" Cargo.toml
-          cargo update --workspace --offline
+          # Not --offline: a fresh runner has no registry cache to resolve
+          # from. --workspace still leaves every dependency where it is.
+          cargo update --workspace
           cargo test --locked
       - name: Commit, push and open the pull request
         env:
