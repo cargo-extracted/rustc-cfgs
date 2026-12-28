@@ -39,8 +39,10 @@ jobs:
       - name: Is this version on crates.io?
         id: plan
         run: |
-          python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          import tomllib, urllib.request
+          # Only the outputs go to $GITHUB_OUTPUT; a `::notice::` written
+          # there is an invalid output and fails the step.
+          python3 - <<'PY'
+          import os, tomllib, urllib.error, urllib.request
           version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
           url = f"https://crates.io/api/v1/crates/rustc-cfgs/{version}"
           req = urllib.request.Request(url, headers={"User-Agent": "rustc-cfgs-publish"})
@@ -52,8 +54,9 @@ jobs:
               if err.code != 404:
                   raise
               publish = True
-          print(f"version={version}")
-          print(f"publish={'true' if publish else 'false'}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"version={version}\n")
+              output.write(f"publish={'true' if publish else 'false'}\n")
           PY
       - name: Held for a maintainer?
         if: steps.plan.outputs.publish == 'true' && steps.since.outputs.automatic != 'true' && github.event_name != 'workflow_dispatch'
