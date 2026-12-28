@@ -230,7 +230,9 @@ def record(release: str, host: str, out: Path, keep: bool) -> None:
     document = {"release": release, "rustc": version, "targets": table}
     if unavailable:
         document["unavailable"] = unavailable
-    out.write_text(json.dumps(document, indent=1) + "\n")
+    # `newline` keeps Windows from writing CRLF, which made its recording
+    # differ from the other two hosts.
+    out.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8", newline="\n")
     note = f", {len(unavailable)} unavailable" if unavailable else ""
     print(f"{out}: {len(table)} targets from `{version}`{note}", file=sys.stderr)
     if not keep:
@@ -372,7 +374,7 @@ def main(argv: list[str]) -> int:
                 return 1
             print(f"{TABLE.relative_to(ROOT)} is up to date")
         else:
-            TABLE.write_text(text)
+            TABLE.write_text(text, encoding="utf-8", newline="\n")
             print(f"wrote {TABLE.relative_to(ROOT)}")
     elif args.command == "latest-stable":
         print(latest_stable())
