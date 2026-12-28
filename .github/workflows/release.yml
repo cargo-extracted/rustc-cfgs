@@ -28,6 +28,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 concurrency:
   group: release
@@ -128,14 +129,50 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/recorded
+      # A disagreement is not something a rerun fixes, so it opens an issue
+      # (one per release, with GITHUB_TOKEN as the bot's token may not cover
+      # issues) for a maintainer to look at.
       - name: The three hosts agree
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha256sum "$RUNNER_TEMP"/recorded/*/"$RELEASE.json"
-          if [ "$(sha256sum "$RUNNER_TEMP"/recorded/*/"$RELEASE.json" | awk '{print $1}' | sort -u | wc -l)" != 1 ]; then
+          cd "$RUNNER_TEMP/recorded"
+          sha256sum */"$RELEASE.json"
+          if [ "$(sha256sum */"$RELEASE.json" | awk '{print $1}' | sort -u | wc -l)" != 1 ]; then
             echo "::error::rustc $RELEASE prints different cfgs on different hosts"
+            title="Rust $RELEASE records differently on different hosts"
+            {
+              echo "The Release workflow recorded \`rustc --print=cfg\` of Rust $RELEASE on three hosts and the recordings differ, so no pull request was opened and $RELEASE stays unrecorded until this is fixed."
+              echo
+              echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              echo
+              echo '```'
+              sha256sum */"$RELEASE.json"
+              echo '```'
+              for other in recorded-macos-latest recorded-windows-latest; do
+                cmp -s "recorded-ubuntu-latest/$RELEASE.json" "$other/$RELEASE.json" && continue
+                echo
+                if diff -q --strip-trailing-cr "recorded-ubuntu-latest/$RELEASE.json" "$other/$RELEASE.json" >/dev/null; then
+                  echo "\`recorded-ubuntu-latest\` and \`$other\` differ only in line endings."
+                  continue
+                fi
+                echo "\`recorded-ubuntu-latest\` against \`$other\`, first 40 lines of \`diff\`:"
+                echo
+                echo '````diff'
+                diff --strip-trailing-cr "recorded-ubuntu-latest/$RELEASE.json" "$other/$RELEASE.json" | head -40 | cut -c1-300 || true
+                echo '````'
+              done
+            } > "$RUNNER_TEMP/issue.md"
+            existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue.md"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+            fi
             exit 1
           fi
+          cd "$GITHUB_WORKSPACE"
           cp "$RUNNER_TEMP/recorded/recorded-ubuntu-latest/$RELEASE.json" "data/$RELEASE.json"
       - name: Rebuild the tables and bump the crate
         run: |

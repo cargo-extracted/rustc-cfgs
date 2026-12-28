@@ -73,6 +73,8 @@ see the publish gate below.
   under `data/`, it records the release on Linux, macOS and Windows,
   requires the three recordings to be byte-identical, rebuilds the tables,
   bumps the minor version and opens a pull request from `release/<release>`.
+  When the recordings differ it opens an issue for the release instead, or
+  comments on the one already open.
   The pull request merges itself once the required checks pass when the
   repository variable `SYNC_AUTO_MERGE` is `true`.
 - `ci.yml` runs on every push and pull request: the pre-commit hooks must
@@ -111,7 +113,7 @@ secrets serve both repositories.
 | `CARGO_REGISTRY_TOKEN` | `crates-io` environment | a crates.io token with `publish-new` for the first release and `publish-update` after; leave unset to use trusted publishing |
 
 Settings: allow squash merging and auto-merge; let Actions create pull
-requests; a ruleset on `main` requiring a pull request and the checks
+requests; keep issues enabled (`release.yml` reports there); a ruleset on `main` requiring a pull request and the checks
 `lint`, `crate`, `reproduce (ubuntu-latest)`, `reproduce (macos-latest)`,
 `reproduce (windows-latest)`, `parity (1.30.0)`, `parity (1.50.0)`,
 `parity (1.70.0)` and `parity (newest)` (`release.yml` skips auto-merge on a

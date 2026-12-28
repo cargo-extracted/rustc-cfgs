@@ -1,0 +1,2 @@
+# Recordings are compared byte for byte, so no host checks them out as CRLF.
+* text=auto eol=lf
